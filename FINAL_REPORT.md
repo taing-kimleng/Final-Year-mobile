@@ -22,7 +22,7 @@ Residents in Phnom Penh currently lack one central app to report road and infras
 
 ## 2. Proposed Solution
 
-KHGuard is a cross-platform mobile application built with React Native and Expo. It allows residents to report road hazards with photos and exact map locations, view reported issues on an interactive city map, sign in with user or admin roles, and plan Drive, Walk, or Bus trips while checking for hazards along each route.
+KHGuard is a cross-platform mobile application built with React Native and Expo. It allows residents to report road hazards with photos and user-confirmed map coordinates, view reported issues on an interactive city map, sign in with commuter or admin roles, and plan Drive or static Bus trips while checking for hazards along each route.
 
 ---
 
@@ -30,22 +30,22 @@ KHGuard is a cross-platform mobile application built with React Native and Expo.
 
 ### Core MVP Features
 1. **Issue Reporting (`Report` Tab):**
-   * Supports 9 hazard categories, 3 severity levels (`Low`, `Medium`, `High`), and quick description chips.
-   * Users can set the location by typing (with a live dropdown menu), tapping **Use My Current GPS Location**, or tapping directly on the map.
-   * Users can attach a photo from their gallery or camera.
+   * Supports 9 hazard categories, 3 severity levels (`Low`, `Medium`, `High`), quick description chips, and a 500-character counter.
+   * Requires confirmed coordinates selected via explicit place search (OpenStreetMap Nominatim), **Use My Current GPS Location**, or tapping directly on the map.
+   * Supports attaching a photo from gallery or camera (saved locally on the device).
 2. **Interactive Hazard Map (`Home` & `Explore` Tabs):**
    * Shows color-coded markers, category filters, text search, pull-to-refresh, and a **My Location** button.
-   * Tapping a marker opens the issue details, photo, timestamp, and **Yes, Still There / No, It's Fixed** community verification buttons (status updates automatically to `Resolved` when `Fixed` votes exceed `Still There` votes, or stays `Reported` otherwise).
+   * Tapping a marker opens the issue details, timestamp, and **Yes, Still There / No, It's Fixed** community verification buttons (1 active vote per user; status updates to `Resolved` when `Fixed` votes exceed `Still There` votes).
 3. **Destination Search & Route Display (`Explore` Tab):**
-   * Custom **Start location** (with GPS button) and **Destination** dropdown searches for **Drive**, **Walk**, and **Bus** modes.
+   * Custom **Start location** (with Search and GPS buttons) and **Destination** search for **Drive** (OSRM), **Walk** (OpenStreetMap `routed-foot` pedestrian routing), and **Bus** modes.
    * **Start Trip** mode tracks live GPS movement, shows turn-by-turn steps, and includes an optional **Open Google Maps** button.
 4. **Hazard-Aware Route Planning:**
-   * Checks unresolved hazards within 150m of Drive/Walk routes (250m for Bus) so users can compare alternative routes and tap warnings to inspect nearby hazards.
+   * Checks unresolved hazards within 150m of Drive routes (and 250m of final Bus road geometry) so users can compare alternative routes and tap warnings to inspect nearby hazards.
 
 ### Nice-to-Have Features
-* **Public Bus Routes:** Displays 10 Phnom Penh City Bus lines (`1A`, `1B`, `2A`, `3`, `4A`, `5`, `6`, `7`, `8`, `11A`) on the map in their line colors, with major stops and road-following paths (static demo data, not live bus GPS).
-* **Nearby Hazard & Status Alerts (`More -> Alerts`):** Checks active hazards within 1.5 km of the user's GPS and records status updates.
-* **Role-Based Review Dashboard (`More -> Review (Admin)`):** Uses Appwrite user labels (`admin`) so only admin accounts see the Review Dashboard to filter and update report statuses.
+* **Public Bus Routes:** Displays 10 static Phnom Penh City Bus lines (`1A`, `1B`, `2A`, `3`, `4A`, `5`, `6`, `7`, `8`, `11A`) on the map in their line colors, with major stops and estimated OSRM road paths (not live bus GPS).
+* **Session Alerts & Nearby Check (`More -> Alerts`):** Checks active hazards within 1.5 km of the user's GPS and logs session-only activity updates.
+* **Role-Based Review Dashboard (`More -> Review (Admin)`):** Uses Appwrite user labels (`admin`) so admin accounts see the Review Dashboard to filter and update report statuses.
 
 ---
 
@@ -63,9 +63,9 @@ KHGuard is a cross-platform mobile application built with React Native and Expo.
 ## 5. Technical Overview
 
 * **Framework:** React Native (`0.88.1`) with Expo SDK 58 in JavaScript.
-* **Cross-Platform Maps:** Uses `HazardMap.native.js` (`react-native-maps`) on Android/iOS and `HazardMap.web.js` (Leaflet + OpenStreetMap) on Web.
-* **Backend & Storage:** Connected to **Appwrite** (`utils/appwrite.js`, `screens/AuthScreen.js`) for Email/Password authentication, `admin` vs. `commuter` role checks, and cloud database CRUD (`reports` table), with `@react-native-async-storage/async-storage` as an offline local fallback.
-* **Device & Web APIs:** `expo-location` (GPS and live trip tracking), `expo-image-picker` (photos), OpenStreetMap Nominatim (place search), and OSRM (routing).
+* **Cross-Platform Maps:** Uses `HazardMap.native.js` (`react-native-maps`) on Android/iOS and `HazardMap.web.js` (Leaflet + OpenStreetMap with DOM `textContent` escaping and origin-validated iframe messaging) on Web.
+* **Backend & Storage:** Connected to **Appwrite** (`utils/appwrite.js`, `screens/AuthScreen.js`) for Email/Password authentication, `admin` vs. `commuter` role checks, document-level permissions, and paginated cloud CRUD (`reports` table), with `@react-native-async-storage/async-storage` for offline caching and pending-sync drafts.
+* **Device & Web APIs:** `expo-location` (GPS and live trip tracking), `expo-image-picker` (local device photos), OpenStreetMap Nominatim (rate-limited explicit place search), and OSRM (driving routes).
 
 ---
 
@@ -76,14 +76,14 @@ KHGuard is a cross-platform mobile application built with React Native and Expo.
    * *Solution:* Split the map into `HazardMap.native.js` and `HazardMap.web.js` so each platform loads a compatible map component.
 2. **Tracking Fixes Without City Authority Integration:**
    * *Challenge:* Local authorities are not connected to the app to confirm repairs.
-   * *Solution:* Added **Yes, Still There / No, It's Fixed** community verification buttons (resolving an issue when `Fixed` votes exceed `Still There` votes) plus an admin-only **Review Dashboard** using Appwrite user labels.
+   * *Solution:* Added per-user **Yes, Still There / No, It's Fixed** community verification buttons plus an admin-only **Review Dashboard** with Appwrite document permissions.
 3. **No Open Live Bus API for Phnom Penh:**
    * *Challenge:* Public Phnom Penh City Bus GTFS feeds were offline or incomplete.
-   * *Solution:* Built a 10-line dataset (`constants/busRoutes.js`) from City Bus line information and used OSRM to draw road-following paths between stops.
+   * *Solution:* Built a 10-line static dataset (`constants/busRoutes.js`) with estimated road paths and clearly labeled it as demonstration data.
 
 ---
 
 ## 7. Lessons Learned & Future Work
 
-* **Lessons Learned:** Splitting `App.js` into separate `screens/`, `components/`, `constants/`, and `utils/` files made the project easier to maintain and debug. Moving shared GPS, geocoding, Appwrite, and alert logic into `utils/` also prevented duplicate code and Web-specific bugs.
-* **Future Work:** Add Appwrite Storage bucket uploads so attached photos sync across all devices in the cloud alongside report details.
+* **Lessons Learned:** Splitting `App.js` into separate `screens/`, `components/`, `constants/`, and `utils/` files made the project easier to maintain and debug. Distinguishing cloud success from offline failures and validating user-confirmed coordinates prevented silent data bugs.
+* **Future Work:** Add Appwrite Storage bucket uploads for cross-device photos, a dedicated pedestrian routing provider, and a server-side Appwrite `votes` table.

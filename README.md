@@ -6,7 +6,7 @@
 
 ## Project Overview
 
-KHGuard is a React Native (Expo) mobile app for reporting road and infrastructure problems in Phnom Penh. It lets residents report hazards, view them on a city map, sign in with user or admin roles, and check Drive, Walk, or Bus routes with nearby hazard warnings.
+KHGuard is a React Native (Expo) mobile app for reporting road and infrastructure problems in Phnom Penh. It lets residents report hazards with confirmed map locations, view them on a city map, sign in with user or admin roles, and check driving or static bus routes with nearby hazard warnings.
 
 ### Target Users
 * Motorbike riders and car drivers
@@ -18,26 +18,30 @@ KHGuard is a React Native (Expo) mobile app for reporting road and infrastructur
 
 ### Core MVP Features
 1. **Issue Reporting (`Report` Tab):**
-   * 9 categories (`Pothole`, `Flood`, `Accident`, `Road Closure`, `Construction`, `Broken Streetlight`, `Blocked Drainage`, `Overflowing Waste`, `Other`) and 3 severity levels (`Low`, `Medium`, `High`).
-   * Quick description chips for faster input.
-   * Three ways to pick a location: live address dropdown (OpenStreetMap Nominatim), current GPS (`expo-location`), or tapping on the map.
-   * Optional photo upload from gallery or camera (`expo-image-picker`).
+   * 9 categories (`Pothole`, `Flood`, `Accident`, `Road Closure`, `Construction`, `Broken Streetlight`, `Blocked Drainage`, `Overflowing Waste`, `Other`), 3 severity levels (`Low`, `Medium`, `High`), quick description chips, and a 500-character counter.
+   * Requires user-confirmed coordinates via explicit place search (OpenStreetMap Nominatim), current GPS (`expo-location`), or tapping on the map.
+   * Optional photo attachment from gallery or camera (`expo-image-picker`, stored locally on the device).
 2. **Interactive Hazard Map (`Explore` & `Home` Tabs):**
-   * Color-coded markers on Android/iOS (`react-native-maps`) and Web (`Leaflet` + OpenStreetMap).
+   * Color-coded markers on Android/iOS (`react-native-maps`) and Web (`Leaflet` + OpenStreetMap with escaped text tooltips and validated iframe messages).
    * Search bar, category filter pills, color legend, and a **My Location** button.
-   * Tapping any marker opens the issue details, photo, timestamp, and **Still There / Fixed** community verification buttons (status updates automatically based on whichever has more votes).
+   * Tapping any marker opens the issue details, local photo, timestamp, and **Yes, Still There / No, It's Fixed** community verification buttons (1 active vote per user per report).
 3. **Destination Search & Route Display (`Explore` Tab):**
-   * Custom **Start location** (with GPS button) and **Destination** inputs with live dropdown suggestions.
-   * **Drive** and **Walk** routes with alternative route comparison and turn-by-turn steps via OSRM.
+   * Custom **Start location** (with explicit Search and GPS buttons) and **Destination** search powered by OpenStreetMap Nominatim.
+   * **Drive** (OSRM) and **Walk** (OpenStreetMap `routed-foot` pedestrian routing) with alternative route comparison and turn-by-turn steps.
    * **Start Trip** mode with live GPS tracking, expandable steps list, and an optional **Open Google Maps** button.
 4. **Hazard-Aware Route Planning:**
-   * Checks unresolved hazards within 150m of Drive/Walk routes (and 250m of Bus routes) and lets users tap warnings to inspect the hazard.
+   * Checks unresolved hazards within 150m of Drive routes (and 250m of final Bus road geometry) and lets users tap warnings to inspect the hazard.
 
 ### Nice-to-Have Features & Extras
-* **Public Bus Routes (`Explore` Bus Mode & `More -> Bus Routes`):** Displays 10 Phnom Penh City Bus lines (`1A`, `1B`, `2A`, `3`, `4A`, `5`, `6`, `7`, `8`, `11A`) on the map in their line colors, with major stops and OSRM road paths (static demo data, not live bus GPS).
-* **Nearby Hazard & Status Alerts (`More -> Alerts`):** Checks active hazards within 1.5 km of the user's GPS and shows recent status updates.
-* **Backend Sync, Auth & Roles (Appwrite + AsyncStorage):** Sign in or register via Appwrite (`utils/appwrite.js`, `screens/AuthScreen.js`) to sync reports with the cloud database; users with the `admin` label unlock **More -> Review (Admin)** to manage report statuses, while `AsyncStorage` acts as an offline fallback.
-* **Usability Extras:** Pull-down-to-refresh (`RefreshControl`), inline `×` clear buttons, and a Light/Dark mode toggle.
+* **Public Bus Routes (`Explore` Bus Mode & `More -> Bus Routes`):** Displays 10 static Phnom Penh City Bus lines (`1A`, `1B`, `2A`, `3`, `4A`, `5`, `6`, `7`, `8`, `11A`) on the map in their line colors, with major stops and estimated OSRM road paths.
+* **Session Alerts & Nearby Check (`More -> Alerts`):** Checks active hazards within 1.5 km of the user's GPS and shows session-only activity updates.
+* **Backend Sync, Auth & Roles (Appwrite + AsyncStorage):** Sign in or register via Appwrite (`utils/appwrite.js`, `screens/AuthScreen.js`) with document-level owner/admin permissions, offline pending-sync queue, pagination, and `AsyncStorage` caching.
+* **Usability Extras:** Ownership-filtered **My Reports** with status filters, pull-down-to-refresh (`RefreshControl`), inline `×` clear buttons, and a Light/Dark mode toggle.
+
+## Known Limitations
+* **Public Bus Data:** Uses static demonstration lines, stops, and estimated times (not live bus GPS or official timetables).
+* **Photos:** Stored as local device URIs (`photoUri`), not uploaded to cloud storage across devices.
+* **Alerts:** Session-only activity feed (no background push notifications).
 
 ## Technology Stack
 
@@ -47,31 +51,10 @@ KHGuard is a React Native (Expo) mobile app for reporting road and infrastructur
 * `expo-location`, `expo-image-picker`, `@expo/vector-icons`
 * OpenStreetMap Nominatim & OSRM
 
-## Project Structure
-
-```text
-KHGuard/
-├── App.js
-├── components/
-│   ├── HazardMap.native.js
-│   ├── HazardMap.web.js
-│   └── ReportCard.js
-├── constants/
-│   ├── busRoutes.js
-│   └── hazards.js
-├── screens/
-│   ├── AuthScreen.js
-│   ├── ExploreScreen.js
-│   ├── HomeScreen.js
-│   ├── MoreScreen.js
-│   ├── MyReportsScreen.js
-│   └── ReportScreen.js
-└── utils/
-    ├── alert.js
-    ├── appwrite.js
-    ├── location.js
-    └── routing.js
-```
+## Appwrite Setup Notes
+1. Configure Endpoint (`https://sgp.cloud.appwrite.io/v1`), Project ID, Database ID, and `reports` Table ID in `utils/appwrite.js`.
+2. Enable **Document Security** on the `reports` table (`Any: Read`, `Users: Create`) so per-document owner/admin permissions are enforced.
+3. Add the `admin` label to an admin user in Appwrite Auth to unlock **More -> Review (Admin)**.
 
 ## Setup & Run (Windows)
 

@@ -219,10 +219,10 @@ export default function MoreScreen({
         {section === "Alerts" && (
           <View>
             <Text style={[styles.title, { color: theme.text }]}>
-              Hazard & Status Alerts
+              Session Alerts & Nearby Check
             </Text>
             <Text style={[styles.subtitle, { color: theme.subText }]}>
-              Check hazards near you and track report updates
+              Check hazards near you (session-only activity log)
             </Text>
 
             <TouchableOpacity

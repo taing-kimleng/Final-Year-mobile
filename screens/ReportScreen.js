@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState } from "react";
 import {
   View,
   Text,
@@ -36,6 +36,11 @@ export default function ReportScreen({
   setSeverity,
   location,
   setLocation,
+  locationConfirmed,
+  setLocationConfirmed,
+  locationSource,
+  setLocationSource,
+  isSubmitting = false,
   description,
   setDescription,
   coords,
@@ -47,31 +52,6 @@ export default function ReportScreen({
 }) {
   const [suggestions, setSuggestions] = useState([]);
   const [loadingLocation, setLoadingLocation] = useState(false);
-  const skipNextSearch = useRef(false);
-
-  useEffect(() => {
-    if (skipNextSearch.current) {
-      skipNextSearch.current = false;
-      return;
-    }
-
-    const query = location.trim();
-    if (query.length < 2) {
-      setSuggestions([]);
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      try {
-        const data = await searchPlaces(query, 5);
-        setSuggestions(Array.isArray(data) ? data : []);
-      } catch (error) {
-        setSuggestions([]);
-      }
-    }, 450);
-
-    return () => clearTimeout(timer);
-  }, [location]);
 
   async function findLocationByName() {
     const query = location.trim();
@@ -101,26 +81,52 @@ export default function ReportScreen({
     }
   }
 
+  function isValidCoordinate(lat, lng) {
+    return (
+      typeof lat === "number" &&
+      typeof lng === "number" &&
+      isFinite(lat) &&
+      isFinite(lng) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lng >= -180 &&
+      lng <= 180
+    );
+  }
+
   function selectSuggestion(place) {
-    skipNextSearch.current = true;
+    const lat = parseFloat(place.lat);
+    const lon = parseFloat(place.lon);
+    if (!isValidCoordinate(lat, lon)) {
+      showAlert("Invalid location", "Selected place has invalid coordinates.");
+      return;
+    }
+
     const shortName = place.display_name.split(",").slice(0, 2).join(", ");
     setLocation(shortName);
     setCoords({
-      latitude: parseFloat(place.lat),
-      longitude: parseFloat(place.lon)
+      latitude: lat,
+      longitude: lon
     });
+    setLocationConfirmed(true);
+    setLocationSource("search");
     setSuggestions([]);
   }
 
-  async function handleMapPick(pickedCoords) {
-    skipNextSearch.current = true;
+  async function handleMapPick(pickedCoords, source = "map") {
+    if (!isValidCoordinate(pickedCoords.latitude, pickedCoords.longitude)) {
+      showAlert("Invalid location", "Could not read valid map coordinates.");
+      return;
+    }
+
     setCoords(pickedCoords);
+    setLocationConfirmed(true);
+    setLocationSource(source);
     setSuggestions([]);
     const name = await reverseGeocode(
       pickedCoords.latitude,
       pickedCoords.longitude
     );
-    skipNextSearch.current = true;
     setLocation(name);
   }
 
@@ -135,7 +141,7 @@ export default function ReportScreen({
         );
         return;
       }
-      await handleMapPick(result.coords);
+      await handleMapPick(result.coords, "gps");
     } finally {
       setLoadingLocation(false);
     }
@@ -196,7 +202,9 @@ export default function ReportScreen({
         Help make the city safer
       </Text>
 
-      <Text style={[styles.label, { color: theme.text }]}>Issue Category</Text>
+      <Text style={[styles.label, { color: theme.text }]}>
+        Issue Category *
+      </Text>
 
       <View style={styles.categoryGrid}>
         {categories.map(item => (
@@ -259,7 +267,7 @@ export default function ReportScreen({
       </View>
 
       <Text style={[styles.label, { color: theme.text }]}>
-        Location (Type to match or tap map)
+        Location * (Search or tap map)
       </Text>
 
       <View style={styles.locationRow}>
@@ -277,7 +285,13 @@ export default function ReportScreen({
             placeholder="Enter street or place"
             placeholderTextColor={theme.subText}
             value={location}
-            onChangeText={setLocation}
+            returnKeyType="search"
+            onSubmitEditing={findLocationByName}
+            onChangeText={text => {
+              setLocation(text);
+              setLocationConfirmed(false);
+              setLocationSource(null);
+            }}
           />
 
           {location.length > 0 && (
@@ -286,6 +300,8 @@ export default function ReportScreen({
               onPress={() => {
                 setLocation("");
                 setSuggestions([]);
+                setLocationConfirmed(false);
+                setLocationSource(null);
               }}
             >
               <Ionicons name="close" size={18} color={theme.subText} />
@@ -346,6 +362,9 @@ export default function ReportScreen({
               </Text>
             </TouchableOpacity>
           ))}
+          <Text style={[styles.attributionText, { color: theme.subText }]}>
+            Search powered by OpenStreetMap Nominatim
+          </Text>
         </View>
       )}
 
@@ -353,17 +372,28 @@ export default function ReportScreen({
         <HazardMap
           style={styles.miniMap}
           region={mapRegion}
-          selectedPin={coords}
-          onPickLocation={handleMapPick}
+          selectedPin={locationConfirmed ? coords : null}
+          onPickLocation={picked => handleMapPick(picked, "map")}
         />
       </View>
 
-      <Text style={[styles.coordHint, { color: theme.subText }]}>
-        Pinned: {coords.latitude.toFixed(5)}, {coords.longitude.toFixed(5)}{" "}
-        (tap map to move pin)
+      <Text
+        style={[
+          styles.coordHint,
+          { color: locationConfirmed ? "#16A34A" : "#D97706" }
+        ]}
+      >
+        {locationConfirmed
+          ? "✓ Location confirmed (" +
+            locationSource +
+            "): " +
+            coords.latitude.toFixed(5) +
+            ", " +
+            coords.longitude.toFixed(5)
+          : "Tap Find, Use GPS, or tap the map to confirm exact coordinates."}
       </Text>
 
-      <Text style={[styles.label, { color: theme.text }]}>Description</Text>
+      <Text style={[styles.label, { color: theme.text }]}>Description *</Text>
 
       {quickChips.length > 0 && (
         <View style={styles.chipsRow}>
@@ -402,12 +432,17 @@ export default function ReportScreen({
         placeholder="Describe the issue"
         placeholderTextColor={theme.subText}
         multiline
+        maxLength={500}
         value={description}
         onChangeText={setDescription}
       />
 
+      <Text style={[styles.charCount, { color: theme.subText }]}>
+        {description.length}/500 characters
+      </Text>
+
       <Text style={[styles.label, { color: theme.text }]}>
-        Photo (Optional)
+        Photo (Optional · Saved on this device)
       </Text>
 
       {photoUri ? (
@@ -465,8 +500,19 @@ export default function ReportScreen({
         </View>
       )}
 
-      <TouchableOpacity style={styles.primaryButton} onPress={onSubmit}>
-        <Text style={styles.primaryText}>Submit Report</Text>
+      <TouchableOpacity
+        style={[
+          styles.primaryButton,
+          isSubmitting && styles.primaryButtonDisabled
+        ]}
+        onPress={onSubmit}
+        disabled={isSubmitting}
+      >
+        {isSubmitting ? (
+          <ActivityIndicator size="small" color="white" />
+        ) : (
+          <Text style={styles.primaryText}>Submit Report</Text>
+        )}
       </TouchableOpacity>
     </ScrollView>
   );
@@ -620,6 +666,12 @@ const styles = StyleSheet.create({
     fontSize: 12
   },
 
+  attributionText: {
+    fontSize: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 6
+  },
+
   miniMapBox: {
     marginTop: 10,
     borderRadius: 12,
@@ -659,6 +711,12 @@ const styles = StyleSheet.create({
   descriptionInput: {
     height: 110,
     textAlignVertical: "top"
+  },
+
+  charCount: {
+    fontSize: 11,
+    textAlign: "right",
+    marginTop: 4
   },
 
   photoButtonsRow: {
@@ -716,6 +774,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 24,
     marginBottom: 20
+  },
+
+  primaryButtonDisabled: {
+    opacity: 0.65
   },
 
   primaryText: {

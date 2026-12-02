@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import {
   View,
   Text,
@@ -26,7 +26,11 @@ import {
   findBestBusTrip,
   fetchBusRoadRoute
 } from "../utils/routing";
-import { getCurrentLocationOrDefault, searchPlaces, reverseGeocode } from "../utils/location";
+import {
+  getCurrentLocationOrDefault,
+  searchPlaces,
+  reverseGeocode
+} from "../utils/location";
 import { showAlert } from "../utils/alert";
 
 export default function ExploreScreen({
@@ -44,12 +48,10 @@ export default function ExploreScreen({
   const [startText, setStartText] = useState("");
   const [customStart, setCustomStart] = useState(null);
   const [startSuggestions, setStartSuggestions] = useState([]);
-  const skipStartSearch = useRef(false);
 
   const [destinationText, setDestinationText] = useState("");
   const [destination, setDestination] = useState(null);
   const [destSuggestions, setDestSuggestions] = useState([]);
-  const skipNextSearch = useRef(false);
 
   const [mapRegion, setMapRegion] = useState(INITIAL_REGION);
   const [userLocation, setUserLocation] = useState(null);
@@ -59,56 +61,6 @@ export default function ExploreScreen({
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [tripActive, setTripActive] = useState(false);
   const [showSteps, setShowSteps] = useState(false);
-
-  // Autocomplete for Start location
-  useEffect(() => {
-    if (skipStartSearch.current) {
-      skipStartSearch.current = false;
-      return;
-    }
-
-    const query = startText.trim();
-    if (query.length < 2) {
-      setStartSuggestions([]);
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      try {
-        const data = await searchPlaces(query, 4);
-        setStartSuggestions(Array.isArray(data) ? data : []);
-      } catch (error) {
-        setStartSuggestions([]);
-      }
-    }, 450);
-
-    return () => clearTimeout(timer);
-  }, [startText]);
-
-  // Autocomplete for Destination
-  useEffect(() => {
-    if (skipNextSearch.current) {
-      skipNextSearch.current = false;
-      return;
-    }
-
-    const query = destinationText.trim();
-    if (query.length < 2) {
-      setDestSuggestions([]);
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      try {
-        const data = await searchPlaces(query, 5);
-        setDestSuggestions(Array.isArray(data) ? data : []);
-      } catch (error) {
-        setDestSuggestions([]);
-      }
-    }, 450);
-
-    return () => clearTimeout(timer);
-  }, [destinationText]);
 
   // Watch live GPS movement while an active trip is running
   useEffect(() => {
@@ -175,7 +127,6 @@ export default function ExploreScreen({
     const result = await getCurrentLocationOrDefault(INITIAL_REGION);
     setUserLocation(result.coords);
     setCustomStart(result.coords);
-    skipStartSearch.current = true;
     const placeName = await reverseGeocode(
       result.coords.latitude,
       result.coords.longitude
@@ -187,6 +138,27 @@ export default function ExploreScreen({
         "GPS Permission",
         "Location permission was not granted; using Phnom Penh center."
       );
+    }
+  }
+
+  async function searchStartLocation() {
+    const query = startText.trim();
+    if (!query) {
+      showAlert("Enter start location", "Type a street or place first.");
+      return;
+    }
+    try {
+      const results = await searchPlaces(query, 4);
+      if (results.length === 0) {
+        showAlert("No match", "Try another street or landmark.");
+        setStartSuggestions([]);
+      } else if (results.length === 1) {
+        selectStartPlace(results[0]);
+      } else {
+        setStartSuggestions(results);
+      }
+    } catch (error) {
+      showAlert("Search failed", "Check your internet connection.");
     }
   }
 
@@ -221,24 +193,18 @@ export default function ExploreScreen({
       setDestination(dest);
 
       if (mode === "bus") {
-        const matchedBus = findBestBusTrip(start, dest, busRoutes, allReports);
+        const matchedBus = findBestBusTrip(start, dest, busRoutes);
         if (matchedBus) {
-          const roadBus = await fetchBusRoadRoute(matchedBus);
+          const roadBus = await fetchBusRoadRoute(matchedBus, allReports);
           setBusTrip(roadBus);
           setRoutes([roadBus]);
           setSelectedRouteIndex(0);
         } else {
           setBusTrip(null);
-          const walkRoutes = await fetchRoutesFromOSRM(start, dest, "walk");
-          const walkWithHazards = walkRoutes.map(r => ({
-            ...r,
-            hazards: findHazardsNearRoute(r.coordinates, allReports, 150)
-          }));
-          setRoutes(walkWithHazards);
-          setSelectedRouteIndex(0);
+          setRoutes([]);
           showAlert(
             "No nearby bus stop",
-            "No direct bus stop was found near both points. Showing walking route instead."
+            "No direct static bus stop was found near both points. Try Drive or Walk mode instead."
           );
         }
         return;
@@ -259,7 +225,12 @@ export default function ExploreScreen({
       setRoutes(routesWithHazards);
       setSelectedRouteIndex(0);
     } catch (error) {
-      showAlert("Routing error", "Please check your internet connection.");
+      showAlert(
+        "Routing error",
+        error && error.message
+          ? error.message
+          : "Please check your internet connection."
+      );
     } finally {
       setLoadingRoute(false);
     }
@@ -277,12 +248,18 @@ export default function ExploreScreen({
     setStartSuggestions([]);
     setLoadingRoute(true);
     try {
-      const geoData = await searchPlaces(query, 1);
+      const geoData = await searchPlaces(query, 4);
       if (!geoData || geoData.length === 0) {
         showAlert(
           "Destination not found",
           "Try another landmark or street name in Cambodia."
         );
+        setLoadingRoute(false);
+        return;
+      }
+
+      if (geoData.length > 1) {
+        setDestSuggestions(geoData);
         setLoadingRoute(false);
         return;
       }
@@ -294,13 +271,12 @@ export default function ExploreScreen({
       };
       await calculateRouteTo(dest, mode);
     } catch (error) {
-      showAlert("Routing error", "Please check your internet connection.");
+      showAlert("Search error", "Please check your internet connection.");
       setLoadingRoute(false);
     }
   }
 
   function selectStartPlace(place) {
-    skipStartSearch.current = true;
     const shortName = place.display_name.split(",").slice(0, 2).join(", ");
     setStartText(shortName);
     setCustomStart({
@@ -311,7 +287,6 @@ export default function ExploreScreen({
   }
 
   function selectDestination(place) {
-    skipNextSearch.current = true;
     const shortName = place.display_name.split(",").slice(0, 2).join(", ");
     setDestinationText(shortName);
     setDestSuggestions([]);
@@ -429,6 +404,8 @@ export default function ExploreScreen({
               placeholder="Start location"
               placeholderTextColor={theme.subText}
               value={startText}
+              returnKeyType="search"
+              onSubmitEditing={searchStartLocation}
               onChangeText={text => {
                 setStartText(text);
                 setCustomStart(null);
@@ -448,6 +425,19 @@ export default function ExploreScreen({
               </TouchableOpacity>
             )}
           </View>
+
+          <TouchableOpacity
+            style={[
+              styles.gpsIconButton,
+              {
+                backgroundColor: theme.card,
+                borderColor: theme.border
+              }
+            ]}
+            onPress={searchStartLocation}
+          >
+            <Ionicons name="search" size={17} color={theme.text} />
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={[
@@ -484,6 +474,9 @@ export default function ExploreScreen({
                 </Text>
               </TouchableOpacity>
             ))}
+            <Text style={[styles.attributionText, { color: theme.subText }]}>
+              Search powered by OpenStreetMap Nominatim
+            </Text>
           </View>
         )}
 
@@ -502,6 +495,8 @@ export default function ExploreScreen({
               placeholder="Destination"
               placeholderTextColor={theme.subText}
               value={destinationText}
+              returnKeyType="search"
+              onSubmitEditing={() => planRoute(travelMode)}
               onChangeText={setDestinationText}
             />
 
@@ -557,6 +552,9 @@ export default function ExploreScreen({
                 </Text>
               </TouchableOpacity>
             ))}
+            <Text style={[styles.attributionText, { color: theme.subText }]}>
+              Search powered by OpenStreetMap Nominatim
+            </Text>
           </View>
         )}
 
@@ -749,11 +747,12 @@ export default function ExploreScreen({
             <View style={styles.busTripInfo}>
               <Text style={[styles.busTripTitle, { color: theme.text }]}>
                 {busTrip.line} ({busTrip.busName}) · ~{busTrip.durationMin} min
+                (est. · Static Bus)
               </Text>
               <Text style={[styles.busTripSteps, { color: theme.subText }]}>
-                Walk {busTrip.walkToMin} min to {busTrip.boardStop} → Ride{" "}
-                {busTrip.line} ({busTrip.busRideMin} min) → Exit at{" "}
-                {busTrip.exitStop} → Walk {busTrip.walkFromMin} min
+                Walk ~{busTrip.walkToMin}m to {busTrip.boardStop} → Ride{" "}
+                {busTrip.line} (~{busTrip.busRideMin}m) → Exit at{" "}
+                {busTrip.exitStop} → Walk ~{busTrip.walkFromMin}m
               </Text>
               <TouchableOpacity
                 disabled={busTrip.hazards.length === 0}
@@ -767,8 +766,9 @@ export default function ExploreScreen({
                   }
                 >
                   {busTrip.hazards.length > 0
-                    ? "⚠️ Tap to view: " + formatHazardList(busTrip.hazards)
-                    : "✓ 0 reported hazards near bus stops"}
+                    ? "⚠️ Tap to view (within 250m): " +
+                      formatHazardList(busTrip.hazards)
+                    : "✓ 0 reported hazards within 250m"}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -797,7 +797,6 @@ export default function ExploreScreen({
                 {routes.map((route, index) => {
                   const isSelected = index === selectedRouteIndex;
                   const hazardCount = route.hazards.length;
-                  const modeLabel = route.mode === "walk" ? "Walk" : "Route";
 
                   return (
                     <TouchableOpacity
@@ -818,7 +817,7 @@ export default function ExploreScreen({
                       <Text
                         style={[styles.routeCardTitle, { color: theme.text }]}
                       >
-                        {modeLabel} {index + 1} · {route.durationMin} min (
+                        Route {index + 1} · {route.durationMin} min (
                         {route.distanceKm} km)
                       </Text>
 
@@ -836,9 +835,9 @@ export default function ExploreScreen({
                           {hazardCount > 0
                             ? "⚠️ " +
                               hazardCount +
-                              " nearby (tap): " +
+                              " within 150m (tap): " +
                               formatHazardList(route.hazards)
-                            : "✓ 0 reported hazards nearby"}
+                            : "✓ 0 reported hazards within 150m"}
                         </Text>
                       </TouchableOpacity>
                     </TouchableOpacity>
@@ -936,11 +935,6 @@ const styles = StyleSheet.create({
     marginBottom: 8
   },
 
-  routeInput: {
-    flex: 1,
-    marginBottom: 0
-  },
-
   inputBox: {
     flex: 1,
     flexDirection: "row",
@@ -962,7 +956,7 @@ const styles = StyleSheet.create({
   },
 
   gpsIconButton: {
-    width: 44,
+    width: 42,
     borderRadius: 12,
     borderWidth: 1,
     justifyContent: "center",
@@ -982,6 +976,12 @@ const styles = StyleSheet.create({
 
   suggestionText: {
     fontSize: 12
+  },
+
+  attributionText: {
+    fontSize: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5
   },
 
   routeButton: {
@@ -1010,14 +1010,6 @@ const styles = StyleSheet.create({
     color: "#334155",
     fontWeight: "600",
     fontSize: 12
-  },
-
-  searchInput: {
-    padding: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    fontSize: 13,
-    marginBottom: 8
   },
 
   filter: {

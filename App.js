@@ -29,7 +29,8 @@ import {
   fetchAppwriteReports,
   createAppwriteReport,
   updateAppwriteReport,
-  deleteAppwriteReport
+  deleteAppwriteReport,
+  recordAppwriteVote
 } from "./utils/appwrite";
 import HomeScreen from "./screens/HomeScreen";
 import ExploreScreen from "./screens/ExploreScreen";
@@ -39,6 +40,8 @@ import MoreScreen from "./screens/MoreScreen";
 import AuthScreen from "./screens/AuthScreen";
 
 const STORAGE_KEY = "khguard_reports_v1";
+const VOTES_STORAGE_KEY = "khguard_votes_v1";
+const PAGE_SIZE = 25;
 
 export default function App() {
   const [screen, setScreen] = useState("Home");
@@ -46,6 +49,8 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [reports, setReports] = useState(initialReports);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
+  const [totalCloudReports, setTotalCloudReports] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [selected, setSelected] = useState(null);
   const [user, setUser] = useState(null);
@@ -62,6 +67,10 @@ export default function App() {
   const [severity, setSeverity] = useState("Medium");
   const [description, setDescription] = useState("");
   const [location, setLocation] = useState("");
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
+  const [locationSource, setLocationSource] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [userVotes, setUserVotes] = useState({});
   const [reportCoords, setReportCoords] = useState({
     latitude: INITIAL_REGION.latitude,
     longitude: INITIAL_REGION.longitude
@@ -74,31 +83,98 @@ export default function App() {
   const theme = getTheme(darkMode);
   const isAdmin = isAdminUser(user);
 
+  async function syncPendingList(list, activeUser) {
+    if (!activeUser) {
+      return list;
+    }
+
+    const updated = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (item.syncStatus === "pending" && item.userId === activeUser.$id) {
+        try {
+          const cloudDoc = await createAppwriteReport(item);
+          updated.push({
+            ...cloudDoc,
+            photoUri: item.photoUri,
+            syncStatus: "synced"
+          });
+        } catch (err) {
+          updated.push(item);
+        }
+      } else {
+        updated.push(item);
+      }
+    }
+    return updated;
+  }
+
   async function loadReports() {
     try {
       const currentUser = await getCurrentUser();
       setUser(currentUser);
 
-      try {
-        const cloudReports = await fetchAppwriteReports();
-        if (cloudReports && cloudReports.length > 0) {
-          setReports(cloudReports);
-          return;
-        }
-      } catch (cloudErr) {
-        // Fall back to AsyncStorage if Appwrite is unreachable
+      const savedVotes = await AsyncStorage.getItem(VOTES_STORAGE_KEY);
+      if (savedVotes) {
+        setUserVotes(JSON.parse(savedVotes));
       }
 
-      const saved = await AsyncStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        setReports(JSON.parse(saved));
+      const savedRaw = await AsyncStorage.getItem(STORAGE_KEY);
+      const localList = savedRaw ? JSON.parse(savedRaw) : [];
+
+      try {
+        const syncedLocal = await syncPendingList(localList, currentUser);
+        const { documents: cloudReports, total } = await fetchAppwriteReports(
+          0,
+          PAGE_SIZE
+        );
+        setIsOffline(false);
+        setTotalCloudReports(total);
+
+        const cloudIds = new Set(cloudReports.map(r => r.id));
+        const localOnlyOrPending = syncedLocal.filter(
+          item =>
+            (item.syncStatus === "pending" ||
+              item.syncStatus === "local_only") &&
+            !cloudIds.has(item.id)
+        );
+        setReports([...localOnlyOrPending, ...cloudReports]);
+        return;
+      } catch (cloudErr) {
+        setIsOffline(true);
+      }
+
+      if (savedRaw) {
+        setReports(localList);
       } else {
-        setReports(prev => [...prev]);
+        setReports(initialReports);
       }
     } catch (error) {
-      // Keep current state
+      setIsOffline(true);
     } finally {
       setIsLoaded(true);
+    }
+  }
+
+  async function loadMoreReports() {
+    const cloudCount = reports.filter(r => r.fromCloud).length;
+    if (cloudCount >= totalCloudReports) {
+      return;
+    }
+
+    try {
+      const { documents: nextDocs, total } = await fetchAppwriteReports(
+        cloudCount,
+        PAGE_SIZE
+      );
+      setTotalCloudReports(total);
+      setReports(prev => {
+        const existingIds = new Set(prev.map(r => r.id));
+        const uniqueNext = nextDocs.filter(d => !existingIds.has(d.id));
+        return [...prev, ...uniqueNext];
+      });
+    } catch (error) {
+      showAlert("Load failed", "Could not load more reports right now.");
     }
   }
 
@@ -163,15 +239,45 @@ export default function App() {
     );
   }
 
+  function canModifyReport(target) {
+    if (!target) {
+      return false;
+    }
+    if (isAdmin) {
+      return true;
+    }
+    if (user) {
+      return target.userId === user.$id;
+    }
+    return target.userId === "guest" && !target.fromCloud;
+  }
+
   async function addReport() {
+    if (isSubmitting) {
+      return { outcome: "busy" };
+    }
+
     if (!description.trim() || !location.trim()) {
       showAlert(
         "Missing information",
         "Please fill in the description and location."
       );
-      return;
+      return { outcome: "invalid" };
     }
 
+    if (
+      !locationConfirmed ||
+      !isFinite(reportCoords.latitude) ||
+      !isFinite(reportCoords.longitude)
+    ) {
+      showAlert(
+        "Confirm location",
+        "Please select a search result, use GPS, or tap the map to confirm exact coordinates."
+      );
+      return { outcome: "invalid" };
+    }
+
+    setIsSubmitting(true);
     const draftReport = {
       id: Date.now().toString(),
       category,
@@ -185,23 +291,43 @@ export default function App() {
       stillThereCount: 0,
       fixedCount: 0,
       userId: user ? user.$id : "guest",
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      syncStatus: user ? "pending" : "local_only"
     };
 
     let savedReport = draftReport;
+    let outcome = user ? "local_pending" : "local_only";
+    let cloudErrorMessage = "";
+
     if (user) {
       try {
         const cloudDoc = await createAppwriteReport(draftReport);
-        savedReport = { ...cloudDoc, photoUri };
+        savedReport = { ...cloudDoc, photoUri, syncStatus: "synced" };
+        outcome = "cloud_saved";
       } catch (error) {
-        // Keep local draft if cloud save fails
+        cloudErrorMessage =
+          error && error.message ? error.message : "Cloud service unreachable.";
       }
     }
 
-    setReports([savedReport, ...reports]);
+    const nextReports = [savedReport, ...reports];
+    try {
+      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(nextReports));
+    } catch (storageError) {
+      setIsSubmitting(false);
+      showAlert(
+        "Save failed",
+        "Could not save your report to device storage or cloud. Your form text was kept."
+      );
+      return { outcome: "failed" };
+    }
+
+    setReports(nextReports);
     pushAlert("New " + category + " reported at " + location.trim() + ".");
     setDescription("");
     setLocation("");
+    setLocationConfirmed(false);
+    setLocationSource(null);
     setCategory("Pothole");
     setSeverity("Medium");
     setPhotoUri(null);
@@ -209,28 +335,56 @@ export default function App() {
       latitude: INITIAL_REGION.latitude,
       longitude: INITIAL_REGION.longitude
     });
+    setIsSubmitting(false);
     setScreen("My Reports");
 
-    showAlert(
-      "Success",
-      user
-        ? "Report saved to Appwrite!"
-        : "Report saved locally. Sign in to sync with Appwrite."
-    );
+    if (outcome === "local_pending") {
+      showAlert(
+        "Saved locally (Pending Sync)",
+        "Could not reach server (" +
+          cloudErrorMessage +
+          "). Saved on your device for now."
+      );
+    } else if (outcome === "local_only") {
+      showAlert(
+        "Saved locally",
+        "Report saved on this device as Guest. Sign in to submit reports."
+      );
+    }
+
+    return { outcome };
   }
 
   function deleteReport(id) {
     const target = reports.find(item => item.id === id);
+    if (!canModifyReport(target)) {
+      showAlert("Permission denied", "You can only delete your own reports.");
+      return;
+    }
 
-    function performDelete() {
+    async function performDelete() {
+      const previousReports = reports;
       setReports(reports.filter(item => item.id !== id));
+
       if (user && target && target.fromCloud) {
-        deleteAppwriteReport(id).catch(() => {});
+        try {
+          await deleteAppwriteReport(id);
+        } catch (error) {
+          setReports(previousReports);
+          showAlert(
+            "Delete failed",
+            error && error.message
+              ? error.message
+              : "Could not delete report from Appwrite."
+          );
+        }
       }
     }
 
     if (Platform.OS === "web") {
-      performDelete();
+      if (window.confirm("Are you sure you want to delete this report?")) {
+        performDelete();
+      }
       return;
     }
 
@@ -248,16 +402,38 @@ export default function App() {
     );
   }
 
-  function setReportStatus(id, nextStatus) {
+  async function setReportStatus(id, nextStatus) {
     const target = reports.find(item => item.id === id);
+    if (!canModifyReport(target)) {
+      showAlert(
+        "Permission denied",
+        "Only the report owner or an Admin can update this status."
+      );
+      return;
+    }
+
+    const previousReports = reports;
     setReports(
       reports.map(item =>
         item.id === id ? { ...item, status: nextStatus } : item
       )
     );
+
     if (user && target && target.fromCloud) {
-      updateAppwriteReport(id, { status: nextStatus }).catch(() => {});
+      try {
+        await updateAppwriteReport(id, { status: nextStatus });
+      } catch (error) {
+        setReports(previousReports);
+        showAlert(
+          "Update failed",
+          error && error.message
+            ? error.message
+            : "Could not update status in Appwrite."
+        );
+        return;
+      }
     }
+
     if (target) {
       pushAlert(
         target.category + " at " + target.location + " marked " + nextStatus + "."
@@ -275,56 +451,109 @@ export default function App() {
     setReportStatus(id, nextStatus);
   }
 
-  function verifyReport(id, type) {
-    const updatedList = reports.map(item => {
-      if (item.id !== id) {
-        return item;
-      }
+  async function verifyReport(id, type) {
+    const target = reports.find(item => item.id === id);
+    if (!target) {
+      return;
+    }
 
-      const nextStill =
-        type === "stillThere"
-          ? (item.stillThereCount || 0) + 1
-          : item.stillThereCount || 0;
-      const nextFixed =
-        type === "fixed"
-          ? (item.fixedCount || 0) + 1
-          : item.fixedCount || 0;
+    const voterKey = user ? user.$id : "guest";
+    const voteRecordKey = id + "_" + voterKey;
+    const prevVote = userVotes[voteRecordKey];
 
-      const nextStatus = nextFixed > nextStill ? "Resolved" : "Reported";
+    if (prevVote === type) {
+      showAlert(
+        "Already voted",
+        "You already voted '" +
+          (type === "stillThere" ? "Still There" : "Fixed") +
+          "' on this report."
+      );
+      return;
+    }
 
-      if (nextStatus !== item.status) {
-        pushAlert(
-          item.category +
-            " at " +
-            item.location +
-            " updated to " +
-            nextStatus +
-            " by community."
-        );
-      }
+    let nextStill = target.stillThereCount || 0;
+    let nextFixed = target.fixedCount || 0;
 
-      if (user && item.fromCloud) {
-        updateAppwriteReport(id, {
+    if (prevVote === "stillThere") {
+      nextStill = Math.max(0, nextStill - 1);
+    } else if (prevVote === "fixed") {
+      nextFixed = Math.max(0, nextFixed - 1);
+    }
+
+    if (type === "stillThere") {
+      nextStill += 1;
+    } else {
+      nextFixed += 1;
+    }
+
+    const nextStatus = nextFixed > nextStill ? "Resolved" : "Reported";
+    const previousReports = reports;
+    const previousVotes = userVotes;
+
+    const updatedList = reports.map(item =>
+      item.id === id
+        ? {
+            ...item,
+            stillThereCount: nextStill,
+            fixedCount: nextFixed,
+            status: nextStatus
+          }
+        : item
+    );
+    const nextVotes = { ...userVotes, [voteRecordKey]: type };
+
+    setReports(updatedList);
+    setUserVotes(nextVotes);
+    setSelected(updatedList.find(item => item.id === id) || null);
+    AsyncStorage.setItem(VOTES_STORAGE_KEY, JSON.stringify(nextVotes)).catch(
+      () => {}
+    );
+
+    if (user && target.fromCloud) {
+      try {
+        try {
+          await recordAppwriteVote(id, user.$id, type);
+        } catch (voteTableErr) {
+          // Votes table is optional if not yet created in Appwrite console
+        }
+        await updateAppwriteReport(id, {
           stillThereCount: nextStill,
           fixedCount: nextFixed,
           status: nextStatus
-        }).catch(() => {});
+        });
+      } catch (error) {
+        setReports(previousReports);
+        setUserVotes(previousVotes);
+        setSelected(target);
+        AsyncStorage.setItem(
+          VOTES_STORAGE_KEY,
+          JSON.stringify(previousVotes)
+        ).catch(() => {});
+        showAlert(
+          "Vote failed",
+          error && error.message
+            ? error.message
+            : "Could not save your vote to Appwrite."
+        );
+        return;
       }
+    }
 
-      return {
-        ...item,
-        stillThereCount: nextStill,
-        fixedCount: nextFixed,
-        status: nextStatus
-      };
-    });
-
-    setReports(updatedList);
-    const updatedSelected = updatedList.find(item => item.id === id);
-    if (updatedSelected) {
-      setSelected(updatedSelected);
+    if (nextStatus !== target.status) {
+      pushAlert(
+        target.category +
+          " at " +
+          target.location +
+          " updated to " +
+          nextStatus +
+          " by community."
+      );
     }
   }
+
+  const myReports = reports.filter(item =>
+    user ? item.userId === user.$id : item.userId === "guest"
+  );
 
   const visibleReports = reports.filter(item => {
     const matchesCategory = filter === "All" || item.category === filter;
@@ -367,7 +596,9 @@ export default function App() {
           </Text>
 
           <Text style={[styles.headerSub, { color: theme.subText }]}>
-            Road safety & community reports
+            {isOffline
+              ? "Offline mode · showing cached data"
+              : "Road safety & community reports"}
           </Text>
         </View>
 
@@ -454,6 +685,11 @@ export default function App() {
           setSeverity={setSeverity}
           location={location}
           setLocation={setLocation}
+          locationConfirmed={locationConfirmed}
+          setLocationConfirmed={setLocationConfirmed}
+          locationSource={locationSource}
+          setLocationSource={setLocationSource}
+          isSubmitting={isSubmitting}
           description={description}
           setDescription={setDescription}
           coords={reportCoords}
@@ -467,7 +703,11 @@ export default function App() {
 
       {screen === "My Reports" && (
         <MyReportsScreen
-          reports={reports}
+          reports={myReports}
+          isGuest={!user}
+          hasMore={reports.filter(r => r.fromCloud).length < totalCloudReports}
+          onLoadMore={loadMoreReports}
+          onOpenReport={() => setScreen("Report")}
           onSelectReport={setSelected}
           onDeleteReport={deleteReport}
           onUpdateStatus={updateStatus}

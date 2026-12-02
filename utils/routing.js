@@ -39,14 +39,18 @@ export function findHazardsNearRoute(routeCoords, reports, maxMeters = 150) {
 // Format an OSRM maneuver step into a short readable instruction
 function formatStep(step) {
   const type = step.maneuver ? step.maneuver.type : "continue";
-  const modifier = step.maneuver && step.maneuver.modifier ? step.maneuver.modifier : "";
+  const modifier =
+    step.maneuver && step.maneuver.modifier ? step.maneuver.modifier : "";
   const street = step.name ? " onto " + step.name : "";
-  const dist = step.distance >= 1000
-    ? (step.distance / 1000).toFixed(1) + " km"
-    : Math.round(step.distance) + " m";
+  const dist =
+    step.distance >= 1000
+      ? (step.distance / 1000).toFixed(1) + " km"
+      : Math.round(step.distance) + " m";
 
   if (type === "depart") {
-    return "Start" + (step.name ? " on " + step.name : "") + " (" + dist + ")";
+    return (
+      "Start" + (step.name ? " on " + step.name : "") + " (" + dist + ")"
+    );
   }
   if (type === "arrive") {
     return "Arrive at destination";
@@ -57,13 +61,15 @@ function formatStep(step) {
   return label + street + " (" + dist + ")";
 }
 
-// Fetch driving or walking routes (including alternatives) from OSRM
+// Fetch driving (OSRM) or genuine pedestrian (OSM routed-foot) routes
 export async function fetchRoutesFromOSRM(start, end, mode = "drive") {
-  const profile = mode === "walk" ? "foot" : "driving";
+  const baseUrl =
+    mode === "walk"
+      ? "https://routing.openstreetmap.de/routed-foot/route/v1/foot/"
+      : "https://router.project-osrm.org/route/v1/driving/";
+
   const url =
-    "https://router.project-osrm.org/route/v1/" +
-    profile +
-    "/" +
+    baseUrl +
     start.longitude +
     "," +
     start.latitude +
@@ -73,42 +79,50 @@ export async function fetchRoutesFromOSRM(start, end, mode = "drive") {
     end.latitude +
     "?alternatives=true&overview=full&geometries=geojson&steps=true";
 
-  const response = await fetch(url);
-  const data = await response.json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
 
-  if (!data || data.code !== "Ok" || !data.routes) {
-    return [];
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { "User-Agent": "KHGuard-Student-App/1.0" }
+    });
+    if (!response.ok) {
+      throw new Error("Routing service error (" + response.status + ")");
+    }
+    const data = await response.json();
+
+    if (!data || data.code !== "Ok" || !Array.isArray(data.routes)) {
+      return [];
+    }
+
+    return data.routes.map((route, index) => {
+      const distanceKmNum = route.distance / 1000;
+      const durationMin = Math.max(1, Math.round(route.duration / 60));
+      const rawSteps =
+        route.legs && route.legs[0] && Array.isArray(route.legs[0].steps)
+          ? route.legs[0].steps
+          : [];
+
+      return {
+        id: "route-" + mode + "-" + index,
+        mode,
+        durationMin,
+        distanceKm: distanceKmNum.toFixed(1),
+        steps: rawSteps.map(formatStep),
+        coordinates: route.geometry.coordinates.map(pair => ({
+          latitude: pair[1],
+          longitude: pair[0]
+        }))
+      };
+    });
+  } finally {
+    clearTimeout(timer);
   }
-
-  return data.routes.map((route, index) => {
-    const distanceKmNum = route.distance / 1000;
-    // Estimate ~5 km/h walking speed if OSRM returns driving-like duration
-    const durationMin =
-      mode === "walk"
-        ? Math.max(1, Math.round((distanceKmNum / 5) * 60))
-        : Math.max(1, Math.round(route.duration / 60));
-
-    const rawSteps =
-      route.legs && route.legs[0] && route.legs[0].steps
-        ? route.legs[0].steps
-        : [];
-
-    return {
-      id: "route-" + mode + "-" + index,
-      mode,
-      durationMin,
-      distanceKm: distanceKmNum.toFixed(1),
-      steps: rawSteps.map(formatStep),
-      coordinates: route.geometry.coordinates.map(pair => ({
-        latitude: pair[1],
-        longitude: pair[0]
-      }))
-    };
-  });
 }
 
-// Match start and destination to the closest Phnom Penh bus line
-export function findBestBusTrip(start, end, busRoutes, reports) {
+// Match start and destination to the closest static Phnom Penh bus line
+export function findBestBusTrip(start, end, busRoutes) {
   let best = null;
 
   busRoutes.forEach(bus => {
@@ -170,7 +184,6 @@ export function findBestBusTrip(start, end, busRoutes, reports) {
     const walkFromMin = Math.max(1, Math.round(exitDist / 80));
     const busStopsCount = Math.abs(exitIndex - boardIndex);
     const busRideMin = Math.max(3, busStopsCount * 4);
-    const hazards = findHazardsNearRoute(coordinates, reports, 250);
 
     if (!best || totalWalkMeters < best.totalWalkMeters) {
       best = {
@@ -202,14 +215,19 @@ export function findBestBusTrip(start, end, busRoutes, reports) {
           ) / 1000
         ).toFixed(1),
         totalWalkMeters,
+        isSchematic: true,
         steps: [
-          "Walk " + walkToMin + " min to " + bus.stops[boardIndex].name + " stop",
-          "Take " + bus.line + " (" + busRideMin + " min)",
+          "Walk ~" +
+            walkToMin +
+            " min (est.) to " +
+            bus.stops[boardIndex].name +
+            " stop",
+          "Take " + bus.line + " (~" + busRideMin + " min est.)",
           "Exit at " + bus.stops[exitIndex].name + " stop",
-          "Walk " + walkFromMin + " min to destination"
+          "Walk ~" + walkFromMin + " min (est.) to destination"
         ],
         coordinates,
-        hazards
+        hazards: []
       };
     }
   });
@@ -217,8 +235,10 @@ export function findBestBusTrip(start, end, busRoutes, reports) {
   return best;
 }
 
-// Fetch road-following coordinates for a matched bus trip via OSRM
-export async function fetchBusRoadRoute(busTrip) {
+// Fetch road-following coordinates for a matched bus trip via OSRM,
+// then calculate hazards against the final route geometry.
+export async function fetchBusRoadRoute(busTrip, reports) {
+  let finalTrip = busTrip;
   try {
     const waypoints = busTrip.coordinates
       .map(p => p.longitude + "," + p.latitude)
@@ -227,20 +247,33 @@ export async function fetchBusRoadRoute(busTrip) {
       "https://router.project-osrm.org/route/v1/driving/" +
       waypoints +
       "?overview=full&geometries=geojson";
-    const response = await fetch(url);
-    const data = await response.json();
 
-    if (data && data.code === "Ok" && data.routes && data.routes[0]) {
-      return {
-        ...busTrip,
-        coordinates: data.routes[0].geometry.coordinates.map(pair => ({
-          latitude: pair[1],
-          longitude: pair[0]
-        }))
-      };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.code === "Ok" && data.routes && data.routes[0]) {
+          finalTrip = {
+            ...busTrip,
+            isSchematic: false,
+            coordinates: data.routes[0].geometry.coordinates.map(pair => ({
+              latitude: pair[1],
+              longitude: pair[0]
+            }))
+          };
+        }
+      }
+    } finally {
+      clearTimeout(timer);
     }
   } catch (error) {
-    // Fall back to stop-to-stop coordinates if OSRM fails
+    // Keep schematic stop-to-stop coordinates if OSRM fails
   }
-  return busTrip;
+
+  return {
+    ...finalTrip,
+    hazards: findHazardsNearRoute(finalTrip.coordinates, reports, 250)
+  };
 }

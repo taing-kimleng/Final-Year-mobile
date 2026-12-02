@@ -30,6 +30,8 @@ export default function ReportCard({
           borderColor: theme.border
         }
       ]}
+      accessibilityRole="button"
+      accessibilityLabel={report.category + " at " + report.location}
       onPress={onPress}
     >
       <View style={styles.cardTop}>
@@ -92,6 +94,11 @@ export default function ReportCard({
       <Text style={[styles.verifySummary, { color: theme.subText }]}>
         {report.stillThereCount || 0} still there · {report.fixedCount || 0}{" "}
         fixed
+        {report.syncStatus === "pending"
+          ? " · Pending Sync"
+          : report.syncStatus === "local_only"
+          ? " · Local Only"
+          : ""}
       </Text>
 
       {onDelete && (

@@ -21,21 +21,44 @@ export default function HazardMap({
 }) {
   useEffect(() => {
     function handleMessage(event) {
-      if (!event.data) {
+      if (
+        event.origin !== "null" &&
+        event.origin !== window.location.origin
+      ) {
         return;
       }
 
-      if (event.data.type === "selectReport" && onSelectReport) {
-        const found = reports.find(item => item.id === event.data.id);
+      const msg = event.data;
+      if (!msg || typeof msg !== "object" || typeof msg.type !== "string") {
+        return;
+      }
+
+      if (msg.type === "selectReport" && onSelectReport) {
+        if (typeof msg.id !== "string") {
+          return;
+        }
+        const found = reports.find(item => item.id === msg.id);
         if (found) {
           onSelectReport(found);
         }
       }
 
-      if (event.data.type === "pickLocation" && onPickLocation) {
+      if (msg.type === "pickLocation" && onPickLocation) {
+        if (
+          typeof msg.lat !== "number" ||
+          typeof msg.lng !== "number" ||
+          !isFinite(msg.lat) ||
+          !isFinite(msg.lng) ||
+          msg.lat < -90 ||
+          msg.lat > 90 ||
+          msg.lng < -180 ||
+          msg.lng > 180
+        ) {
+          return;
+        }
         onPickLocation({
-          latitude: event.data.lat,
-          longitude: event.data.lng
+          latitude: msg.lat,
+          longitude: msg.lng
         });
       }
     }
@@ -46,14 +69,14 @@ export default function HazardMap({
 
   const markersData = JSON.stringify(
     reports.map(item => ({
-      id: item.id,
-      category: item.category,
-      location: item.location,
+      id: String(item.id),
+      category: String(item.category || ""),
+      location: String(item.location || ""),
       lat: item.latitude,
       lng: item.longitude,
       color: categoryColors[item.category] || "#2563EB"
     }))
-  );
+  ).replace(/</g, "\\u003c");
 
   const routesData = JSON.stringify(
     routes.map((route, index) => ({
@@ -61,36 +84,36 @@ export default function HazardMap({
       mode: route.mode || travelMode,
       points: route.coordinates.map(p => [p.latitude, p.longitude])
     }))
-  );
+  ).replace(/</g, "\\u003c");
 
   const busLinesData = JSON.stringify(
     busLines.map(bus => ({
-      line: bus.line,
-      name: bus.name,
+      line: String(bus.line || ""),
+      name: String(bus.name || ""),
       color: bus.color || "#7C3AED",
       points: bus.stops.map(s => [s.latitude, s.longitude])
     }))
-  );
+  ).replace(/</g, "\\u003c");
 
   const busData = busTrip
     ? JSON.stringify({
-        line: busTrip.line,
+        line: String(busTrip.line || ""),
         color: busTrip.color || "#7C3AED",
-        boardStop: busTrip.boardStop,
-        exitStop: busTrip.exitStop,
+        boardStop: String(busTrip.boardStop || ""),
+        exitStop: String(busTrip.exitStop || ""),
         boardPoint: busTrip.boardCoords || busTrip.coordinates[1],
         exitPoint:
           busTrip.exitCoords ||
           busTrip.coordinates[busTrip.coordinates.length - 2]
-      })
+      }).replace(/</g, "\\u003c")
     : "null";
 
   const destData = destination
     ? JSON.stringify({
         lat: destination.latitude,
         lng: destination.longitude,
-        name: destination.name || "Destination"
-      })
+        name: String(destination.name || "Destination")
+      }).replace(/</g, "\\u003c")
     : "null";
 
   const userData = userLocation
@@ -142,15 +165,18 @@ export default function HazardMap({
             border: 2px solid white;
             color: white;
           }
-          .walk-badge {
-            border-color: #0D9488;
-          }
         </style>
       </head>
       <body>
         <div id="map"></div>
         <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
         <script>
+          function toTextNode(str) {
+            var span = document.createElement("span");
+            span.textContent = String(str || "");
+            return span;
+          }
+
           var map = L.map("map", {
             zoomControl: ${interactive ? "true" : "false"},
             dragging: ${interactive ? "true" : "false"},
@@ -163,11 +189,12 @@ export default function HazardMap({
 
           var busLines = ${busLinesData};
           busLines.forEach(function (bus) {
-            L.polyline(bus.points, {
+            var poly = L.polyline(bus.points, {
               color: bus.color,
               weight: 4,
               opacity: 0.75
-            }).addTo(map).bindTooltip(bus.line + ": " + bus.name);
+            }).addTo(map);
+            poly.bindTooltip(toTextNode(bus.line + ": " + bus.name));
           });
 
           var routes = ${routesData};
@@ -190,7 +217,11 @@ export default function HazardMap({
           var isTripActive = ${tripActive ? "true" : "false"};
 
           if (activeRoute) {
-            var busColor = ${busTrip && busTrip.color ? JSON.stringify(busTrip.color) : '"#7C3AED"'};
+            var busColor = ${
+              busTrip && busTrip.color
+                ? JSON.stringify(String(busTrip.color)).replace(/</g, "\\u003c")
+                : '"#7C3AED"'
+            };
             var lineColor = activeRoute.mode === "walk"
               ? "#0D9488"
               : activeRoute.mode === "bus"
@@ -213,14 +244,17 @@ export default function HazardMap({
               var startPt = (isTripActive && userLoc)
                 ? [userLoc.lat, userLoc.lng]
                 : activeRoute.points[0];
-              var iconHtml = activeRoute.mode === "walk"
-                ? '<div class="mode-badge walk-badge">🚶 Walk</div>'
-                : '<div class="mode-badge">🚗 Drive</div>';
+
+              var badgeEl = document.createElement("div");
+              badgeEl.className = activeRoute.mode === "walk"
+                ? "mode-badge walk-badge"
+                : "mode-badge";
+              badgeEl.textContent = activeRoute.mode === "walk" ? "🚶 Walk" : "🚗 Drive";
 
               L.marker(startPt, {
                 icon: L.divIcon({
                   className: "",
-                  html: iconHtml,
+                  html: badgeEl.outerHTML,
                   iconSize: [70, 26],
                   iconAnchor: [35, 13]
                 })
@@ -235,14 +269,19 @@ export default function HazardMap({
               : [busInfo.boardPoint.latitude, busInfo.boardPoint.longitude];
             var ePt = [busInfo.exitPoint.latitude, busInfo.exitPoint.longitude];
 
+            var busEl = document.createElement("div");
+            busEl.className = "mode-badge bus-badge";
+            busEl.style.background = busInfo.color;
+            busEl.textContent = "🚌 " + busInfo.line;
+
             L.marker(bPt, {
               icon: L.divIcon({
                 className: "",
-                html: '<div class="mode-badge bus-badge" style="background:' + busInfo.color + '">🚌 ' + busInfo.line + '</div>',
+                html: busEl.outerHTML,
                 iconSize: [96, 28],
                 iconAnchor: [48, 14]
               })
-            }).addTo(map).bindTooltip("Board at " + busInfo.boardStop);
+            }).addTo(map).bindTooltip(toTextNode("Board at " + busInfo.boardStop));
 
             L.circleMarker(ePt, {
               radius: 8,
@@ -251,7 +290,7 @@ export default function HazardMap({
               weight: 2,
               opacity: 1,
               fillOpacity: 1
-            }).addTo(map).bindTooltip("Exit at " + busInfo.exitStop);
+            }).addTo(map).bindTooltip(toTextNode("Exit at " + busInfo.exitStop));
           }
 
           var markers = ${markersData};
@@ -265,7 +304,7 @@ export default function HazardMap({
               fillOpacity: 0.9
             }).addTo(map);
 
-            circle.bindTooltip(item.category + " - " + item.location);
+            circle.bindTooltip(toTextNode(item.category + " - " + item.location));
             circle.on("click", function () {
               window.parent.postMessage(
                 { type: "selectReport", id: item.id },
@@ -282,7 +321,7 @@ export default function HazardMap({
               weight: 3,
               opacity: 1,
               fillOpacity: 1
-            }).addTo(map).bindTooltip("You are here");
+            }).addTo(map).bindTooltip(toTextNode("You are here"));
           }
 
           var dest = ${destData};
@@ -294,14 +333,14 @@ export default function HazardMap({
               weight: 3,
               opacity: 1,
               fillOpacity: 1
-            }).addTo(map).bindTooltip("Destination: " + dest.name);
+            }).addTo(map).bindTooltip(toTextNode("Destination: " + dest.name));
           }
 
           var selectedPin = ${pinData};
           if (selectedPin) {
             L.marker([selectedPin.lat, selectedPin.lng])
               .addTo(map)
-              .bindTooltip("Selected Location");
+              .bindTooltip(toTextNode("Selected Location"));
           }
 
           if (${onPickLocation ? "true" : "false"}) {
